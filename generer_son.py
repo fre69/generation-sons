@@ -110,14 +110,19 @@ def fabriquer(pipe, description, sortie, duree, graine, variantes, grave_max=Non
 
 
 def fabriquer_prises(pipe, sortie, graine, variantes, prise, dossier_prises=None, grave_max=None):
-    """Prises de 30 s découpées jusqu'à `variantes` morceaux, pris à tour de rôle dans chaque prise."""
+    """
+    Prises de 30 s découpées : prise["prises_max"] prises (par défaut assez pour `variantes` morceaux, d'après
+    prise["par_prise"]), plus d'autres tant qu'il y a moins de prise["minimum"] morceaux (prise ratée), PRISES_MAX en
+    tout ; au plus `variantes` morceaux gardés, pris à tour de rôle dans chaque prise.
+    """
     os.makedirs(os.path.dirname(os.path.abspath(sortie)), exist_ok=True)
     longueur_max = float(prise.get("longueur_max", 1.0))
     par_prise = max(1, int(prise.get("par_prise", 10)))
-    prises_max = min(PRISES_MAX, math.ceil(variantes / par_prise) + 1)
+    prises_max = int(prise.get("prises_max", min(PRISES_MAX, math.ceil(variantes / par_prise) + 1)))
+    minimum = int(prise.get("minimum", 0))
     paquets, total = [], 0
-    for numero in range(prises_max):
-        if total >= variantes:
+    for numero in range(PRISES_MAX):
+        if total >= variantes or (numero >= prises_max and total >= minimum):
             break
         debut = time.time()
         signal = generer(pipe, prise["description"], FENETRE_PRISE, int(graine) + 100 * numero, FENETRE_PRISE)

@@ -45,8 +45,15 @@ def part_grave(signal, cadence):
     return float(spectre[(frequences >= 40) & (frequences < 200)].sum() / max(spectre.sum(), 1e-12))
 
 
-def decouper(signal, cadence, longueur_max=1.0):
-    """Rend la liste des morceaux (tableaux float32) d'une prise, dans l'ordre."""
+def decouper(signal, cadence, longueur_max=1.0, montee_max=SILENCE_MIN, regroupement=0.0):
+    """
+    Rend la liste des morceaux (tableaux float32) d'une prise, dans l'ordre.
+
+    Réglages par défaut : bruits secs (pas, coups, gouttes), qui montent du silence en moins de 120 ms.
+    montee_max : temps que peut mettre un bruit à monter du calme jusqu'à son attaque (un grognement qui enfle : 0,6 s).
+    regroupement : une attaque moins de tant de secondes après la précédente en fait partie (reniflement en plusieurs
+    coups, inspiration puis expiration) ; le morceau va alors jusqu'au dernier son avant l'attaque suivante.
+    """
     signal = np.asarray(signal, dtype=np.float32)
     pas = int(cadence * FEN)
     n = signal.size // pas
@@ -58,11 +65,13 @@ def decouper(signal, cadence, longueur_max=1.0):
         return []
     haut, calme_seuil = SEUIL_ATTAQUE * crete, SEUIL_CALME * crete
     calme = int(SILENCE_MIN / FEN)
-    attaques, dernier_calme = [], -calme
+    montee = int(montee_max / FEN)
+    espacement = max(calme, int(regroupement / FEN))
+    attaques, dernier_calme = [], -montee
     for i, valeur in enumerate(env):
         if valeur < calme_seuil:
             dernier_calme = i
-        if valeur >= haut and i - dernier_calme <= calme and (not attaques or i - attaques[-1] > calme):
+        if valeur >= haut and i - dernier_calme <= montee and (not attaques or i - attaques[-1] > espacement):
             j = i
             while j > 0 and env[j - 1] < env[j] and env[j - 1] > calme_seuil / 2:
                 j -= 1
@@ -72,11 +81,18 @@ def decouper(signal, cadence, longueur_max=1.0):
         fin_max = min(n, a + int(longueur_max / FEN))
         if k + 1 < len(attaques):
             fin_max = min(fin_max, attaques[k + 1])
-        pic = env[a:min(fin_max, a + int(0.08 / FEN)) + 1].max()
-        seuil = FIN_LOCALE * pic
-        fin = a + 1
-        while fin < fin_max and not (env[fin] < seuil and env[fin:fin + 10].max() < seuil * 1.5):
-            fin += 1
+        if regroupement > 0 or montee_max > SILENCE_MIN:
+            # Bruit long ou en plusieurs coups : jusqu'au dernier son au-dessus du seuil avant la limite.
+            seuil = FIN_LOCALE * env[a:fin_max].max()
+            fin = fin_max - 1
+            while fin > a + 1 and env[fin] < seuil:
+                fin -= 1
+        else:
+            pic = env[a:min(fin_max, a + int(0.08 / FEN)) + 1].max()
+            seuil = FIN_LOCALE * pic
+            fin = a + 1
+            while fin < fin_max and not (env[fin] < seuil and env[fin:fin + 10].max() < seuil * 1.5):
+                fin += 1
         fin = min(fin_max, fin + int(0.03 / FEN))
         bout = signal[max(0, a * pas - int(0.015 * cadence)):fin * pas]
         if bout.size / cadence < LONGUEUR_MIN or np.abs(bout).max() < CRETE_MIN * crete:
@@ -109,12 +125,15 @@ def main():
     lecteur.add_argument("sortie")
     lecteur.add_argument("--longueur-max", type=float, default=1.0)
     lecteur.add_argument("--grave-max", type=float)
+    lecteur.add_argument("--montee-max", type=float, default=SILENCE_MIN)
+    lecteur.add_argument("--regroupement", type=float, default=0.0)
     lecteur.add_argument("--seul", action="store_true")
     lecteur.add_argument("--premier", type=int, default=1, help="numéro du premier fichier écrit")
     options = lecteur.parse_args()
     signal, cadence = soundfile.read(options.prise, dtype="float32", always_2d=True)
     signal = signal.mean(axis=1)
-    morceaux = [signal] if options.seul else decouper(signal, cadence, options.longueur_max)
+    morceaux = [signal] if options.seul else decouper(signal, cadence, options.longueur_max, options.montee_max,
+                                                       options.regroupement)
     bons = [m for m in morceaux if options.grave_max is None or part_grave(m, cadence) <= options.grave_max]
     os.makedirs(os.path.dirname(os.path.abspath(options.sortie)), exist_ok=True)
     for numero, morceau in enumerate(bons):

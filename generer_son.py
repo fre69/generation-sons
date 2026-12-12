@@ -14,7 +14,8 @@ Deux façons de faire (essais du 12/12/2026, essais/decoupe.py) :
   fenêtre est de 15 s (deux fois moins de calcul que les 30 s par défaut, même qualité mesurée) pour toute durée
   jusqu'à 15 s.
 - Une prise découpée, pour un bruit qui se répète (pas, coups, gouttes) : le travail porte en plus
-  "prise": {"description": "<la même chose, répétée et espacée>", "longueur_max": 0.8, "par_prise": 18}.
+  "prise": {"description": "<la même chose, répétée et espacée>", "longueur_max": 0.8, "par_prise": 18}, plus pour
+  une voix "montee_max" et "regroupement" (voir decouper.py).
   Le modèle génère 30 s de ce bruit répété, decouper.py les tranche à chaque attaque : une prise donne de 10 à 35
   sons pour le calcul d'un seul. Les prises se succèdent jusqu'à "variantes" morceaux ; les morceaux sont pris à tour
   de rôle dans chaque prise, pour mêler les séances. "dossier_prises" (facultatif) garde les prises entières.
@@ -125,7 +126,8 @@ def fabriquer_prises(pipe, sortie, graine, variantes, prise, dossier_prises=None
             nom = os.path.splitext(os.path.basename(sortie))[0]
             soundfile.write(os.path.join(dossier_prises, "%s_prise%d.wav" % (nom, numero + 1)),
                             nettoyer(signal, pipe.sample_rate, seuil=0.0), pipe.sample_rate, subtype="PCM_16")
-        morceaux = decouper(signal, pipe.sample_rate, longueur_max)
+        morceaux = decouper(signal, pipe.sample_rate, longueur_max, float(prise.get("montee_max", 0.12)),
+                            float(prise.get("regroupement", 0.0)))
         bons = [m for m in morceaux if grave_max is None or part_grave(m, pipe.sample_rate) <= grave_max]
         print("prise %d : %d morceaux, %d gardés, faite en %.1f s"
               % (numero + 1, len(morceaux), len(bons), time.time() - debut), flush=True)

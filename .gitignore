@@ -1,0 +1,6 @@
+# Modèle, code amont et environnement : se refont (voir CLAUDE.md)
+modeles/
+MOSS-TTS/
+venv/
+essais/
+__pycache__/

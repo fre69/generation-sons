@@ -4,19 +4,38 @@ Fabrique des bruitages (WAV 48 kHz mono) à partir de descriptions, avec MOSS-So
     venv\\Scripts\\python.exe generer_son.py "<description en anglais>" <sortie.wav> [--duree 2] [--graine 1] [--variantes 1]
     venv\\Scripts\\python.exe generer_son.py --lot <travaux.json>
 
-Le modèle se charge une fois par appel (une vingtaine de secondes, 11 Go de mémoire vidéo) : pour beaucoup de sons,
+Le modèle se charge une fois par appel (une quinzaine de secondes, 11 Go de mémoire vidéo) : pour beaucoup de sons,
 passer par --lot, un fichier JSON qui liste les travaux :
     [{"description": "...", "sortie": "C:/.../Famille.wav", "duree": 1, "graine": 5000, "variantes": 8}, ...]
-Avec plusieurs variantes, la sortie devient sortie_01.wav … sortie_NN.wav (graines successives).
+Avec plusieurs variantes, ou "numeroter": true, la sortie devient sortie_01.wav … sortie_NN.wav.
+
+Deux façons de faire (essais du 12/12/2026, essais/decoupe.py) :
+- Un son par génération. Le modèle calcule toujours une fenêtre entière et n'en garde que la durée demandée : la
+  fenêtre est de 15 s (deux fois moins de calcul que les 30 s par défaut, même qualité mesurée) pour toute durée
+  jusqu'à 15 s.
+- Une prise découpée, pour un bruit qui se répète (pas, coups, gouttes) : le travail porte en plus
+  "prise": {"description": "<la même chose, répétée et espacée>", "longueur_max": 0.8, "par_prise": 18}.
+  Le modèle génère 30 s de ce bruit répété, decouper.py les tranche à chaque attaque : une prise donne de 10 à 35
+  sons pour le calcul d'un seul. Les prises se succèdent jusqu'à "variantes" morceaux ; les morceaux sont pris à tour
+  de rôle dans chaque prise, pour mêler les séances. "dossier_prises" (facultatif) garde les prises entières.
+
+Contrôle du grondement, pour un travail qui porte "grave_max" (0.10 pour un bruit aigu : pas, gouttes, cliquetis) :
+un son, ou un morceau, dont le grave (40 à 200 Hz) dépasse cette part de l'énergie est un raté (grondement continu,
+selon la graine) ; il est écarté, et un son unique est retiré avec une autre graine. Sans "grave_max", pas de
+contrôle : un bruit grave voulu (pas d'un colosse, coup de fusil, grondement lointain) y serait refusé à tort.
 
 Chaque son est nettoyé comme ceux de l'ancien générateur (generation-3d/generer_son.py) : silence coupé aux deux bouts,
 crête amenée à 85 %, fondu de 10 ms aux extrémités contre les clics. Mono : un moteur de jeu ne place dans l'espace
 qu'un son mono (le décodeur du modèle est mono de toute façon).
 
+La mémoire de PyTorch est vidée entre deux générations : sans cela, la mémoire vidéo s'est remplie au sixième son et
+le calcul a débordé dans la mémoire partagée (carte à 40 W, plus de 7 minutes pour un son au lieu de 40 s).
+
 Il faut la carte graphique libre : ni l'éditeur Unreal, ni ComfyUI, ni le générateur d'images.
 """
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -32,28 +51,16 @@ ICI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(ICI, "MOSS-TTS"))
 POIDS = os.path.join(ICI, "modeles", "MOSS-SoundEffect-v2.0")
 
+from decouper import decouper, nettoyer, part_grave  # noqa: E402
+
 # Réglages recommandés par la fiche du modèle (100 pas, guidage 4, décalage 5).
 PAS = 100
 GUIDAGE = 4.0
 DECALAGE = 5.0
-
-
-def nettoyer(signal, cadence, seuil=0.004):
-    """Coupe le silence aux deux bouts, amène la crête à 85 %, adoucit les extrémités ; rend un tableau int16."""
-    signal = np.asarray(signal, dtype=np.float32)
-    fort = np.nonzero(np.abs(signal) > seuil)[0]
-    if fort.size:
-        marge = int(0.02 * cadence)
-        signal = signal[max(0, fort[0] - marge):min(signal.size, fort[-1] + marge)]
-    crete = float(np.max(np.abs(signal))) if signal.size else 0.0
-    if crete > 0:
-        signal = signal * (0.85 / crete)
-    fondu = min(int(0.01 * cadence), signal.size // 2)
-    if fondu:
-        rampe = np.linspace(0.0, 1.0, fondu, dtype=np.float32)
-        signal[:fondu] *= rampe
-        signal[-fondu:] *= rampe[::-1]
-    return (np.clip(signal, -1.0, 1.0) * 32767).astype(np.int16)
+FENETRE_COURTE = 15
+FENETRE_PRISE = 30
+ESSAIS_PAR_SON = 3
+PRISES_MAX = 6
 
 
 def charger():
@@ -64,20 +71,75 @@ def charger():
     return pipe
 
 
-def fabriquer(pipe, description, sortie, duree, graine, variantes):
+def generer(pipe, description, secondes, graine, fenetre):
+    """Une génération ; rend le signal brut (float32)."""
+    torch.cuda.empty_cache()
+    audio = pipe(prompt=description, seconds=float(secondes), num_inference_steps=PAS, cfg_scale=GUIDAGE,
+                 sigma_shift=DECALAGE, seed=int(graine), max_inference_seconds=fenetre, progress_bar_cmd=lambda x, **k: x)
+    return audio[0, 0].detach().float().cpu().numpy()
+
+
+def nom_variante(sortie, numero, variantes, numeroter=False):
     racine, extension = os.path.splitext(sortie)
+    return sortie if variantes == 1 and not numeroter else "%s_%02d%s" % (racine, numero + 1, extension or ".wav")
+
+
+def fabriquer(pipe, description, sortie, duree, graine, variantes, grave_max=None, numeroter=False):
+    """Un son par génération, fenêtre de 15 s (30 au-delà), raté retiré avec une autre graine."""
     os.makedirs(os.path.dirname(os.path.abspath(sortie)), exist_ok=True)
+    fenetre = FENETRE_COURTE if duree <= FENETRE_COURTE else FENETRE_PRISE
     faits = []
     for numero in range(variantes):
         debut = time.time()
-        audio = pipe(prompt=description, seconds=float(duree), num_inference_steps=PAS, cfg_scale=GUIDAGE,
-                     sigma_shift=DECALAGE, seed=int(graine) + numero, progress_bar_cmd=lambda x, **k: x)
-        signal = audio[0, 0].detach().float().cpu().numpy()
-        cible = sortie if variantes == 1 else "%s_%02d%s" % (racine, numero + 1, extension or ".wav")
+        for essai in range(ESSAIS_PAR_SON):
+            signal = generer(pipe, description, duree, int(graine) + numero + 1000 * essai, fenetre)
+            grave = part_grave(signal, pipe.sample_rate)
+            if grave_max is None or grave <= grave_max:
+                break
+            print("  raté (grave %.0f %%), autre graine" % (grave * 100), flush=True)
+        else:
+            print("  %d essais ratés, son abandonné" % ESSAIS_PAR_SON, flush=True)
+            continue
+        cible = nom_variante(sortie, len(faits), variantes, numeroter)
         donnees = nettoyer(signal, pipe.sample_rate)
         soundfile.write(cible, donnees, pipe.sample_rate, subtype="PCM_16")
         print("%s : %.2f s de son, fait en %.1f s" % (cible, donnees.size / pipe.sample_rate, time.time() - debut), flush=True)
         faits.append(cible)
+    return faits
+
+
+def fabriquer_prises(pipe, sortie, graine, variantes, prise, dossier_prises=None, grave_max=None):
+    """Prises de 30 s découpées jusqu'à `variantes` morceaux, pris à tour de rôle dans chaque prise."""
+    os.makedirs(os.path.dirname(os.path.abspath(sortie)), exist_ok=True)
+    longueur_max = float(prise.get("longueur_max", 1.0))
+    par_prise = max(1, int(prise.get("par_prise", 10)))
+    prises_max = min(PRISES_MAX, math.ceil(variantes / par_prise) + 1)
+    paquets, total = [], 0
+    for numero in range(prises_max):
+        if total >= variantes:
+            break
+        debut = time.time()
+        signal = generer(pipe, prise["description"], FENETRE_PRISE, int(graine) + 100 * numero, FENETRE_PRISE)
+        if dossier_prises:
+            os.makedirs(dossier_prises, exist_ok=True)
+            nom = os.path.splitext(os.path.basename(sortie))[0]
+            soundfile.write(os.path.join(dossier_prises, "%s_prise%d.wav" % (nom, numero + 1)),
+                            nettoyer(signal, pipe.sample_rate, seuil=0.0), pipe.sample_rate, subtype="PCM_16")
+        morceaux = decouper(signal, pipe.sample_rate, longueur_max)
+        bons = [m for m in morceaux if grave_max is None or part_grave(m, pipe.sample_rate) <= grave_max]
+        print("prise %d : %d morceaux, %d gardés, faite en %.1f s"
+              % (numero + 1, len(morceaux), len(bons), time.time() - debut), flush=True)
+        paquets.append(bons)
+        total += len(bons)
+    # À tour de rôle : le 1er de chaque prise, puis le 2e… pour que les premiers numéros mêlent déjà les séances.
+    ordre = [paquet[rang] for rang in range(max((len(p) for p in paquets), default=0)) for paquet in paquets
+             if rang < len(paquet)][:variantes]
+    faits = []
+    for numero, morceau in enumerate(ordre):
+        cible = nom_variante(sortie, numero, variantes, True)
+        soundfile.write(cible, nettoyer(morceau, pipe.sample_rate), pipe.sample_rate, subtype="PCM_16")
+        faits.append(cible)
+    print("%s : %d sons sur %d demandés" % (os.path.basename(sortie), len(faits), variantes), flush=True)
     return faits
 
 
@@ -98,9 +160,16 @@ def main():
     else:
         lecteur.error("une description et une sortie, ou --lot")
     pipe = charger()
+    debut = time.time()
     for travail in travaux:
-        fabriquer(pipe, travail["description"], travail["sortie"], travail.get("duree", 2.0),
-                  travail.get("graine", 1), travail.get("variantes", 1))
+        if travail.get("prise"):
+            fabriquer_prises(pipe, travail["sortie"], travail.get("graine", 1), travail.get("variantes", 1),
+                             travail["prise"], travail.get("dossier_prises"), travail.get("grave_max"))
+        else:
+            fabriquer(pipe, travail["description"], travail["sortie"], travail.get("duree", 2.0),
+                      travail.get("graine", 1), travail.get("variantes", 1), travail.get("grave_max"),
+                      travail.get("numeroter", False))
+    print("lot fini en %.0f s" % (time.time() - debut), flush=True)
     return 0
 
 

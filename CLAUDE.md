@@ -39,12 +39,20 @@ français.
   - **une bande découpée** pour un bruit qui se répète (pas, coups, voix, tirs) : 30 s du bruit répété et espacé
     (« …, repeated again and again, one every N seconds with silence between… »), tranchée à chaque attaque. Deux
     bandes de pas ont donné 68 pas ; une bande de grognements, 8 grognements de la même voix, sans la même vocalise.
-    Grisou n'en fait qu'une par famille (décidé par le développeur) ;
+    Une seule bande par famille suffit en général (le coût est la bande, pas le nombre de morceaux). Réglages de
+    découpe selon le bruit (`decouper.py`) : **sec** par défaut (pas, gouttes, coups : attaque en moins de 120 ms) ;
+    **voix** (`montee_max` 0,6 s, `regroupement` d'un demi-écart : un grognement qui enfle, un reniflement en plusieurs
+    coups, une inspiration puis une expiration restent d'un morceau) ; **groupé** (`regroupement` seul : écho d'un tir,
+    clac-clac d'une culasse, coups de marteau). Avec le réglage sec, 4 grognements donnaient 13 morceaux, 5 tirs 7.
+    Écart à demander : 1 s pour des pas, 2 s pour des coups, 4 à 6 s pour une voix ou un tir. Garder la bande entière
+    (`dossier_prises`) : elle se redécoupe sans carte graphique (`decouper.py` en ligne de commande) ;
   - **un son seul sur une fenêtre de 15 s** : même qualité qu'à 30 s sur six graines, deux fois moins de calcul. En
     dessous de 10 s, le son tourne au grondement grave.
 - **Le grondement grave** (40 à 200 Hz, plus de 10 % de l'énergie) est un raté de la graine, pas de la fenêtre (même
-  graine ratée à 15 et à 30 s), une fois sur six environ : `grave_max` l'écarte, seulement pour un bruit aigu (une
-  planche creuse, un coup de fusil sonnent grave par nature).
+  graine ratée à 15 et à 30 s), une fois sur six environ : `grave_max` l'écarte, seulement pour un **son généré seul**
+  et un bruit aigu. Jamais sur un bruit grave voulu (une planche creuse, un coup de fusil sonnent grave par nature :
+  pas sur bois, 15 morceaux sur 17 rejetés à tort), ni sur les **morceaux d'une bande** : une attaque de pas ou de coup
+  porte du grave sans que le son soit raté (pas traînés, 18 sur 21 rejetés à tort). Une bande ratée s'entend à l'écoute.
 - **Vider la mémoire de PyTorch entre deux générations** (`torch.cuda.empty_cache`, fait par `generer_son.py`) : sans
   cela la mémoire vidéo s'est remplie au sixième son et le calcul a débordé dans la mémoire partagée (carte à 40 W au
   lieu de 150, 7 minutes pour un son de 40 s). Une carte « à 100 % » qui consomme peu attend la mémoire.

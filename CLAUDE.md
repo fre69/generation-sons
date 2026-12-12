@@ -1,6 +1,6 @@
 # CLAUDE.md – generation-sons
 
-Bruitages générés en local, pour Grisou (`C:\PROJETS\Grisou`, table `SOUND_EXTRAS` de `Tools/library.py`). Réponds en
+Bruitages générés en local, pour Grisou (`C:\PROJETS\Grisou`, tables `SOUND_FAMILIES`, `SOUND_EXTRAS` et `SOUND_TAKES` de `Tools/library.py`). Réponds en
 français.
 
 ## Contenu
@@ -21,9 +21,11 @@ français.
   uv pip install --python ../../venv/Scripts/python.exe --extra-index-url https://download.pytorch.org/whl/cu128 --index-strategy unsafe-best-match -e ".[torch-cu128]"
   ```
   Piège : sans préciser `cpython-3.12-windows-x86_64`, uv a pris un Python 3.12 en 32 bits, pour lequel torch n'existe pas.
-- `generer_son.py` : seul script maison. Une description et une sortie, ou `--lot travaux.json` pour charger le modèle
-  une seule fois et faire beaucoup de sons (c'est ainsi que l'appelle `library.py` de Grisou). Mode d'emploi en tête du
-  fichier.
+- `generer_son.py` : une description et une sortie, ou `--lot travaux.json` pour charger le modèle une seule fois et
+  faire beaucoup de sons (c'est ainsi que l'appelle `library.py` de Grisou). Mode d'emploi en tête du fichier.
+- `decouper.py` : découpe d'une bande de 30 s en sons séparés, mesure du grave et nettoyage ; aussi en ligne de
+  commande, sans carte graphique (redécouper une bande gardée).
+- `essais/` (hors Git) : essais de vitesse et de découpe du 12/12/2026 (`decoupe.py`, `trancher.py`, pages d'écoute).
 
 ## Règles
 
@@ -31,5 +33,20 @@ français.
   générateur d'images arrêtés (`Grisou\Tools\generators.ps1 stop`, `status`).
 - `torch.compile` est éteint (`TORCHDYNAMO_DISABLE=1`, posé par `generer_son.py`) : il attend Triton, absent sous Windows.
 - Réglages : ceux de la fiche du modèle (100 pas, guidage 4, décalage 5), en tête de `generer_son.py`.
-- Décrire **un seul événement**, sa matière et sa proximité, en anglais ; le modèle reçoit en plus la durée demandée.
+- **Le modèle calcule toujours une fenêtre entière** (30 s par défaut) et n'en garde que la durée demandée, à laquelle
+  il ajoute « duration: Xs » à la description : un son d'une seconde coûte autant que trente. D'où deux façons de faire
+  (mesurées le 12/12/2026) :
+  - **une bande découpée** pour un bruit qui se répète (pas, coups, voix, tirs) : 30 s du bruit répété et espacé
+    (« …, repeated again and again, one every N seconds with silence between… »), tranchée à chaque attaque. Deux
+    bandes de pas ont donné 68 pas ; une bande de grognements, 8 grognements de la même voix, sans la même vocalise.
+    Grisou n'en fait qu'une par famille (décidé par le développeur) ;
+  - **un son seul sur une fenêtre de 15 s** : même qualité qu'à 30 s sur six graines, deux fois moins de calcul. En
+    dessous de 10 s, le son tourne au grondement grave.
+- **Le grondement grave** (40 à 200 Hz, plus de 10 % de l'énergie) est un raté de la graine, pas de la fenêtre (même
+  graine ratée à 15 et à 30 s), une fois sur six environ : `grave_max` l'écarte, seulement pour un bruit aigu (une
+  planche creuse, un coup de fusil sonnent grave par nature).
+- **Vider la mémoire de PyTorch entre deux générations** (`torch.cuda.empty_cache`, fait par `generer_son.py`) : sans
+  cela la mémoire vidéo s'est remplie au sixième son et le calcul a débordé dans la mémoire partagée (carte à 40 W au
+  lieu de 150, 7 minutes pour un son de 40 s). Une carte « à 100 % » qui consomme peu attend la mémoire.
+- Décrire le bruit, sa matière et sa proximité, en anglais.
 - Chaque son sort nettoyé : silence coupé, crête à 85 %, fondus de 10 ms.
